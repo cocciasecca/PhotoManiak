@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.2
+
+- Show new photos as kDrive returns each listing page, using provisional dates until capture metadata is read.
+- Allow refresh during capture-date analysis and reuse verified dates for unchanged files.
+
 ## 0.9.1
 
 - The automatic download prompt appears when no choice has been saved, including after an in-place update from a build without that preference. Existing choices are preserved.
