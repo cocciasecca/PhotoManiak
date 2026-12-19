@@ -22,6 +22,7 @@ data class GalleryState(
     val ready: Boolean = false, val account: Account? = null, val rules: FolderRules = FolderRules(),
     val assets: List<Asset> = emptyList(), val folders: List<RemoteEntry> = emptyList(), val path: String = "/",
     val initialScanComplete: Boolean = false,
+    val readingDates: Boolean = false,
     val busy: Boolean = false, val scanning: Boolean = false, val progress: String = "", val error: String? = null,
     val collections: Collections = Collections(), val collectionView: String = "all", val albumId: String? = null,
     val syncFolder: String? = null, val syncing: Boolean = false, val syncError: String? = null,
@@ -51,6 +52,7 @@ class GalleryModel @JvmOverloads constructor(
     private var scanClient: DriveClient? = null
     private var foreground = scanLifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     private var resumeScan = false
+    @Volatile private var refreshQueued = false
     private var forceFullScan = false
     private var recheckScanFolders = false
     private var manualStop = false
@@ -214,7 +216,14 @@ class GalleryModel @JvmOverloads constructor(
             }
         }
     }
-    fun refresh() = refreshLibrary(full = false)
+    fun refresh() {
+        val current=state.value
+        if(current.scanning && current.readingDates && !refreshQueued) {
+            refreshQueued=true
+            mutable.update { it.copy(readingDates=false) }
+            pauseScan()
+        } else refreshLibrary(full=false)
+    }
     fun fullRefresh() { if(state.value.initialScanComplete) refreshLibrary(full = true) }
 
     override fun onStart(owner: LifecycleOwner) {
@@ -234,7 +243,7 @@ class GalleryModel @JvmOverloads constructor(
         if(state.value.busy || state.value.scanning || state.value.rules.included.isEmpty()) return
         manualStop=false;settings.scanStopped(false)
         resumeScan=true;forceFullScan=full
-        recheckScanFolders=!state.value.initialScanComplete
+        recheckScanFolders=!full
         syncCollections();startScanIfNeeded()
     }
     private fun startScanIfNeeded() {
@@ -260,7 +269,7 @@ class GalleryModel @JvmOverloads constructor(
                                 "discovery" -> app.getString(R.string.scan_discovery,done,total)
                                 else -> app.getString(R.string.scan_dates,done,total)
                             }
-                            mutable.update { it.copy(progress=message) }
+                            mutable.update { it.copy(progress=message,readingDates=!refreshQueued && (phase=="dates" || phase=="waiting" && it.readingDates)) }
                         }).run(full,recheck) { recheckScanFolders=false;forceFullScan=false }
                     settings.saveInitialScanComplete(true)
                     mutable.update { it.copy(initialScanComplete=true) }
@@ -283,14 +292,17 @@ class GalleryModel @JvmOverloads constructor(
                 mutable.update { it.copy(error=e.message ?: getApplication<Application>().getString(R.string.connection_failed)) }
             } finally {
                 scanClient=null
-                mutable.update { it.copy(scanning=false) }
-                // Handles a quick return while cancellation of the old scan was still completing.
-                startScanIfNeeded()
+                mutable.update { it.copy(scanning=false,readingDates=false) }
+                if(refreshQueued) {
+                    refreshQueued=false
+                    refreshLibrary(full=false)
+                } else startScanIfNeeded()
             }
         }
     }
     private fun publish(assets: List<Asset>) { mutable.update { it.copy(assets=assets.sortedWith(compareByDescending<Asset> { a -> a.date.millis }.thenBy { a -> a.entry.path })) } }
     fun stop() {
+        refreshQueued=false
         manualStop=true;settings.scanStopped(true);resumeScan=false
         pauseScan()
         mutable.update { it.copy(progress=getApplication<Application>().getString(if(state.value.initialScanComplete) R.string.scan_stopped else R.string.initial_scan_paused)) }

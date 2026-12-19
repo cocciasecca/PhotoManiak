@@ -72,14 +72,26 @@ internal class LibraryScan(
             }
         }
     }
+    private fun reuseDate(entry: RemoteEntry, previous: Asset?): Asset =
+        previous?.takeIf {
+            it.entry.etag==entry.etag && it.entry.modified==entry.modified &&
+                (entry.etag.isNotBlank() || entry.modified>0)
+        }?.copy(entry=entry) ?: Asset(entry,Dates.resolve(emptyMap(),entry.name,entry.modified),false)
+
     suspend fun run(full: Boolean = false, recheckFolders: Boolean = false, onStarted: () -> Unit = {}): Int {
         val key=ScanCheckpoint.key(drive,rules)
         // Play and cold startup can rediscover new files; foreground resume keeps the saved cursor.
         // Only full refresh invalidates dates already read for unchanged files.
-        var job=(if(full || recheckFolders) null else store.checkpoint()?.takeIf { it.key==key })
+        val checkpoint=store.checkpoint()?.takeIf { it.key==key }
+        val previouslyFound=if(checkpoint!=null) store.staged() else emptyList()
+        var job=(if(full || recheckFolders) null else checkpoint)
             ?: ScanCheckpoint(key,full,rules.included.sorted()).also { store.saveScan(it,reset=true) }
         onStarted()
         val found=store.staged().associateByTo(linkedMapOf()) { it.path }
+        val indexed=store.indexed().filter { rules.accepts(it.entry.path) }.associateBy { it.entry.path }
+        val visible=indexed.toMutableMap()
+        previouslyFound.forEach { entry -> visible[entry.path]=reuseDate(entry,indexed[entry.path]) }
+        if(previouslyFound.isNotEmpty() && !job.metadata) publish(visible.values.toList())
         while(job.pending.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
             val path=job.pending.first()
@@ -96,18 +108,24 @@ internal class LibraryScan(
             job=if(page.nextCursor==null) job.copy(pending=pending.drop(1),visited=job.visited+path.trimEnd('/'),cursor=null,cursors=emptySet())
                 else job.copy(pending=pending,cursor=page.nextCursor,cursors=job.cursors+page.nextCursor)
             store.saveScan(job,entries=media)
-            media.forEach { found[it.path]=it }
+            var changed=false
+            media.forEach { entry ->
+                found[entry.path]=entry
+                val asset=reuseDate(entry,indexed[entry.path])
+                if(visible.put(entry.path,asset)!=asset) changed=true
+            }
+            if(changed) publish(visible.values.toList())
             progress("discovery",found.size,job.visited.size)
         }
         val assets: MutableList<Asset>
         if(!job.metadata) {
-            val previous=store.indexed().associateBy { it.entry.path }
             assets=found.values.map { entry ->
-                previous[entry.path]?.takeIf { it.entry.etag==entry.etag && it.entry.modified==entry.modified && (entry.etag.isNotBlank() || entry.modified>0) }
-                    ?.let { it.copy(entry=entry,metadataRead=it.metadataRead && !job.full) }
-                    ?: Asset(entry,Dates.resolve(emptyMap(),entry.name,entry.modified),false)
+                val asset=reuseDate(entry,indexed[entry.path])
+                if(job.full) asset.copy(metadataRead=false) else asset
             }.toMutableList()
-            val remaining=assets.filter { !it.metadataRead }.map { it.entry.path }
+            val remaining=assets.filter { !it.metadataRead }
+                .sortedBy { indexed[it.entry.path]?.entry==it.entry }
+                .map { it.entry.path }
             job=job.copy(metadata=true,remaining=remaining,total=remaining.size)
             store.saveScan(job,replacement=assets)
         } else assets=store.indexed().toMutableList()

@@ -28,8 +28,9 @@ class LibraryScanTest {
     private fun scanner(store: Store, page: (String,String?)->DriveClient.Page,
                         tags: (RemoteEntry)->Map<String,String> = { emptyMap() },
                         progress: (String,Int,Int)->Unit = { _,_,_-> },
-                        delay: suspend (Long)->Unit = {}, folders: FolderRules=rules)=
-        LibraryScan(store,"42",folders,page,tags,{},progress,delay)
+                        delay: suspend (Long)->Unit = {}, folders: FolderRules=rules,
+                        publish: (List<Asset>)->Unit = {})=
+        LibraryScan(store,"42",folders,page,tags,publish,progress,delay)
 
     @Test fun resumesAtSavedPageAndPreservesOldIndexUntilDiscoveryCompletes()=runBlocking {
         val store=Store();val old=asset(photo(99));store.assets=listOf(old)
@@ -113,11 +114,18 @@ class LibraryScanTest {
             fail("Expected pause")
         } catch(_: CancellationException) { }
         assertEquals(listOf(photo(2).path),reads)
+        var visible=emptyList<Asset>()
         scanner(store,{ path,cursor ->
-            assertEquals("/",path);assertNull(cursor)
-            DriveClient.Page(listOf(photo(2),photo(3),photo(4)),null)
-        },{ reads.add(it.path);emptyMap() }).run(recheckFolders=true)
-        assertEquals(listOf(photo(2).path,photo(3).path,photo(4).path),reads)
+            assertEquals("/",path)
+            if(cursor==null) DriveClient.Page(listOf(photo(4)),"next")
+            else {
+                assertFalse(visible.single { it.entry.path==photo(4).path }.metadataRead)
+                assertTrue(visible.single { it.entry.path==photo(2).path }.metadataRead)
+                assertEquals(listOf(photo(2).path),reads)
+                DriveClient.Page(listOf(photo(2),photo(3)),null)
+            }
+        },{ reads.add(it.path);emptyMap() },publish={ visible=it }).run(recheckFolders=true)
+        assertEquals(listOf(photo(2).path,photo(4).path,photo(3).path),reads)
         assertEquals(3,store.assets.size)
         assertTrue(store.assets.all { it.metadataRead })
     }

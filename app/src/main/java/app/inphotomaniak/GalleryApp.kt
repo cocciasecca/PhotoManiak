@@ -64,6 +64,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 }
 
 @Composable internal fun LibraryScanButton(s: GalleryState,onPause: () -> Unit,onResume: () -> Unit) {
+    if(s.scanning && s.readingDates) IconButton(onClick=onResume) {
+        Icon(Icons.Outlined.Refresh,stringResource(R.string.refresh_library))
+    }
     when {
         !s.initialScanComplete && s.scanning -> IconButton(onClick=onPause) {
             Icon(Icons.Outlined.Pause,stringResource(R.string.pause_initial_scan))
